@@ -26,6 +26,10 @@ ENV/
 .DS_Store
 Thumbs.db
 
+# Windows / hardware diagnostics (often dropped in project folder by mistake)
+DxDiag.txt
+DxDiag*.txt
+
 # Tests / caches
 .pytest_cache/
 .mypy_cache/

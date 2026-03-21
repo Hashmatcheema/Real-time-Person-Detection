@@ -44,6 +44,7 @@ class BoTSORTTracker:
             conf=self.detector.cfg.conf_threshold,
             iou=self.detector.cfg.iou_threshold,
             imgsz=self.detector.cfg.image_size,
+            max_det=self.detector.cfg.max_detections,
             tracker=str(self.cfg.tracker_path),
             device=self.detector.cfg.device,
             half=self.detector.cfg.use_half,

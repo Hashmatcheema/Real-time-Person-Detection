@@ -15,6 +15,7 @@ class DetectorConfig:
     conf_threshold: float
     iou_threshold: float
     image_size: int
+    max_detections: int
     device: str
     use_half: bool
 

@@ -14,6 +14,9 @@ class FrameSourceConfig:
     webcam_index: int
     video_path: Optional[Path]
     video_loop: bool
+    # Applied only when `video_path` is set: shrink waitKey delay so playback feels faster than native FPS.
+    video_playback_speed_multiplier: float = 4.0
+    video_min_wait_ms: int = 1
 
 
 class FrameSource:
@@ -38,6 +41,11 @@ class FrameSource:
         fps = self.cap.get(cv2.CAP_PROP_FPS)
         if fps is not None and fps > 0:
             self.delay_ms = max(1, int(1000 / fps))
+        if self.is_video_file and self.cfg.video_playback_speed_multiplier > 0:
+            self.delay_ms = max(
+                self.cfg.video_min_wait_ms,
+                int(self.delay_ms / self.cfg.video_playback_speed_multiplier),
+            )
 
     def read(self):
         if self.cap is None:
