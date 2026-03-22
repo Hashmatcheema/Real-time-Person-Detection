@@ -1,0 +1,10 @@
+# Deep OC-SORT parameters (see trackers/deep_ocsort.py + config.py AppConfig).
+# Runtime values are taken from AppConfig — this file documents intended ranges.
+#
+# det_thresh:       min score for a high-confidence detection (Byte-style split uses 0.1–det_thresh for 2nd stage)
+# max_age:          frames to keep a lost trajectory before deletion
+# min_hits:         hits before a track is published (reduces spurious IDs)
+# iou_threshold:    IoU gate for association + OCR re-association stage
+# inertia:          weight for velocity-direction consistency (OC-SORT “observation-centric” term)
+# appearance_weight: λ_emb — cosine(OSNet det, OSNet track EMA) added to the assignment cost (Deep OC-SORT)
+# emb_alpha:        EMA update rate for per-track appearance prototypes

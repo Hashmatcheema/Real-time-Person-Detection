@@ -12,7 +12,7 @@ class AppConfig:
     webcam_index: int = 0
     # If set, the app will run using this video file instead of the webcam.
     # (OpenCV supports common formats like MP4; some WebM codecs may require conversion.)
-    video_path: Optional[Path] = Path("test_videos/Pedestrian walk in Tokyo.mp4")
+    video_path: Optional[Path] = Path("test_videos/Crowd localization and counting.mp4")
     # If true and `video_path` is set, loop the video when it ends.
     video_loop: bool = True
 
@@ -23,7 +23,19 @@ class AppConfig:
     # Cap on simultaneous detections (raise if crowded scenes clip results).
     max_detections: int = 500
 
+    # Tracking backend: "ocsort" (Deep OC-SORT + OSNet, post-YOLO) or "botsort" (Ultralytics built-in).
+    tracker_backend: str = "ocsort"
     tracker_path: Path = Path("trackers/botsort_person.yaml")
+
+    # Deep OC-SORT (trackers/deep_ocsort.py) — motion-centric association + optional OSNet fusion.
+    ocsort_det_thresh: float = 0.2
+    ocsort_max_age: int = 60
+    ocsort_min_hits: int = 2
+    ocsort_iou_threshold: float = 0.2
+    ocsort_inertia: float = 0.25
+    # Lower than identity_manager composite — tracker-level fusion; identity layer stays stricter.
+    ocsort_appearance_weight: float = 0.28
+    ocsort_emb_alpha: float = 0.12
     device: str = "cpu"  # Switch to "0" or "cuda:0" for GPU.
     use_half: bool = False
     profile: str = "cpu"  # cpu | gpu
@@ -32,18 +44,29 @@ class AppConfig:
     reid_enabled: bool = True
     reid_model_name: str = "osnet_x0_25"
     reid_similarity_threshold: float = 0.65
-    # Only consider detections whose bbox center is within this radius (px) of predicted position.
+    # Base radius (px) around predicted bbox for ReID gating. Grows while the person is missing — see below.
     reid_search_radius: int = 300
+    # Cap for adaptive radius: min(this, base + missing_frames * grow). Helps when Kalman drifts during occlusion.
+    reid_search_radius_max: int = 720
+    # Extra pixels per missing frame added to the search radius (occlusion-aware widening).
+    reid_radius_grow_per_missing_frame: float = 6.0
+    # If a detection is outside the adaptive radius but looks like the same person (embedding), still score it.
+    reid_similarity_threshold_relaxed: float = 0.58
+    reid_composite_threshold_distant: float = 0.52
+    # Minimum embedding similarity to even consider a far-away box (blocks random distant people).
+    reid_distant_emb_gate: float = 0.55
     # Start ReID recovery immediately when track is lost (Deep OC-SORT style).
     reid_min_lost_frames_for_recovery: int = 1
     # Composite identity: w_emb*embedding + w_spatial*spatial + w_size*size (must sum to 1.0).
-    reid_weight_embedding: float = 0.60
-    reid_weight_spatial: float = 0.25
-    reid_weight_size: float = 0.15
-    # Minimum composite score to accept a ReID candidate.
-    reid_composite_threshold: float = 0.60
-    # At ~1.5 FPS, multi-frame confirmation adds seconds of delay. Confirm in 1 frame.
-    reid_confirmation_frames: int = 1
+    reid_weight_embedding: float = 0.82
+    reid_weight_spatial: float = 0.12
+    reid_weight_size: float = 0.06
+    # Minimum composite score to accept a ReID candidate (identity layer — keep high to avoid ID theft).
+    reid_composite_threshold: float = 0.68
+    # Require consecutive wins before identity recovery (reduces passerby steals when tracker wobbles).
+    reid_confirmation_frames: int = 2
+    # While missing < this many frames, skip identity-layer ReID recovery (trust Deep OC-SORT / motion).
+    identity_recovery_after_missing_frames: int = 28
     # EMA for appearance: slower alpha = more stable reference (resists drift during occlusion).
     embedding_ema_alpha: float = 0.12
 
@@ -60,7 +83,7 @@ class AppConfig:
     blur_kernel: int = 31
 
     # Longer = more time before auth clears when person disappears (recovery window).
-    authorized_lost_frame_timeout: int = 120
+    authorized_lost_frame_timeout: int = 180
     # Visual protection: keep the last known authorized region unredacted for a few frames.
     # This helps during short-term ID instability/overlap without requiring perfect persistence.
     authorized_visual_grace_frame_timeout: int = 10

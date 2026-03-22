@@ -5,3 +5,5 @@ numpy==2.0.2
 torch==2.8.0
 torchvision==0.23.0
 torchreid==0.2.5
+filterpy==1.4.5
+scipy==1.13.1

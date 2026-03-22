@@ -29,6 +29,11 @@ class IdentityConfig:
     metadata_log_capacity: int
     use_kalman_motion_model: bool
     reid_search_radius: int
+    reid_search_radius_max: int
+    reid_radius_grow_per_missing_frame: float
+    reid_similarity_threshold_relaxed: float
+    reid_composite_threshold_distant: float
+    reid_distant_emb_gate: float
     reid_min_lost_frames_for_recovery: int
     reid_weight_embedding: float
     reid_weight_spatial: float
@@ -38,6 +43,8 @@ class IdentityConfig:
     embedding_ema_alpha: float
     track_hijack_sim_threshold: float
     track_hijack_confirm_frames: int
+    # If > 0, only run identity-layer ReID recovery after this many missing frames (trust tracker first).
+    identity_recovery_after_missing_frames: int
 
 
 def _bbox_center(bbox: Tuple[int, int, int, int]) -> Tuple[float, float]:
@@ -235,41 +242,25 @@ class IdentityManager:
             (1.0 - alpha) * self.state.authorized_embedding + alpha * emb_normed
         )
 
-    def _composite_scores(
-        self,
-        ref_emb: np.ndarray,
-        ref_bbox: Tuple[int, int, int, int],
-        det: TrackedDetection,
-        predicted: Optional[Tuple[int, int, int, int]],
-        emb: Optional[np.ndarray],
-    ) -> Tuple[float, float, float, float]:
-        emb_sim = self.reid_engine.cosine_similarity(ref_emb, emb) if emb is not None else -1.0
-        r = float(self.cfg.reid_search_radius)
-        if predicted is not None and r > 0:
-            d = _center_distance(det.bbox, predicted)
-            spatial_score = max(0.0, 1.0 - d / r)
-        else:
-            spatial_score = 0.0
-
-        a_ref = _bbox_area(ref_bbox)
-        a_det = _bbox_area(det.bbox)
-        size_score = min(a_ref, a_det) / max(a_ref, a_det, 1.0)
-
+    def _composite_from_components(self, emb_sim: float, spatial_score: float, size_score: float) -> float:
         w_e = self.cfg.reid_weight_embedding
         w_s = self.cfg.reid_weight_spatial
         w_z = self.cfg.reid_weight_size
-        composite = w_e * max(0.0, emb_sim) + w_s * spatial_score + w_z * size_score
-        return composite, emb_sim, spatial_score, size_score
+        return w_e * max(0.0, emb_sim) + w_s * spatial_score + w_z * size_score
 
     def _eval_reid_candidates(
-        self, frame, detections: List[TrackedDetection], predicted: Optional[Tuple[int, int, int, int]]
+        self,
+        frame,
+        detections: List[TrackedDetection],
+        predicted: Optional[Tuple[int, int, int, int]],
+        missing_frames: int,
     ) -> Tuple[
         Optional[Tuple[TrackedDetection, float, float, float, float]],
         List[dict],
     ]:
         """
-        Score all tracked detections for ReID recovery; return (winner_tuple | None, debug rows).
-        Winner requires emb gate + composite gate (same as previous _pick_best_reid_candidate).
+        Score tracked detections for ReID recovery. Uses an adaptive radius (grows with occlusion)
+        and a distant-appearance path when prediction drifts but embedding still matches.
         """
         ref = self._reference_embedding()
         rows: List[dict] = []
@@ -277,56 +268,88 @@ class IdentityManager:
             return None, rows
 
         ref_bbox = self.state.last_bbox
+        base_r = float(max(1, self.cfg.reid_search_radius))
+        max_r = float(max(base_r, self.cfg.reid_search_radius_max))
+        eff_r = min(max_r, base_r + max(0, missing_frames) * float(self.cfg.reid_radius_grow_per_missing_frame))
+
         best: Optional[Tuple[TrackedDetection, float, float, float, float]] = None
         best_comp = -1.0
 
         for det in detections:
             if det.track_id is None:
                 continue
-            dist: Optional[float] = None
-            if predicted is not None:
-                d = _center_distance(det.bbox, predicted)
-                dist = float(d)
-                if d > self.cfg.reid_search_radius:
-                    rows.append(
-                        {
-                            "track_id": int(det.track_id),
-                            "skip": "out_of_radius",
-                            "dist_to_pred": round(dist, 1),
-                            "conf": round(float(det.conf), 3),
-                        }
-                    )
-                    continue
 
             emb = self.reid_engine.embedding_from_bbox(frame, det.bbox)
             emb_sim = self.reid_engine.cosine_similarity(ref, emb) if emb is not None else -1.0
-            comp, emb_s, sp_s, sz_s = self._composite_scores(ref, ref_bbox, det, predicted, emb)
+
+            dist: Optional[float] = None
+            distant_mode = False
+            if predicted is not None:
+                d = _center_distance(det.bbox, predicted)
+                dist = float(d)
+                if d > eff_r:
+                    if emb_sim < float(self.cfg.reid_distant_emb_gate):
+                        rows.append(
+                            {
+                                "track_id": int(det.track_id),
+                                "skip": "out_of_radius",
+                                "dist_to_pred": round(dist, 1),
+                                "eff_radius": round(eff_r, 1),
+                                "conf": round(float(det.conf), 3),
+                                "emb_sim": round(float(emb_sim), 4),
+                            }
+                        )
+                        continue
+                    distant_mode = True
+                    over = d - eff_r
+                    spatial_score = max(0.0, 0.42 * (1.0 - min(1.0, over / max(eff_r, 1.0))))
+                else:
+                    spatial_score = max(0.0, 1.0 - d / eff_r)
+            else:
+                spatial_score = 0.0
+
+            a_ref = _bbox_area(ref_bbox)
+            a_det = _bbox_area(det.bbox)
+            size_score = min(a_ref, a_det) / max(a_ref, a_det, 1.0)
+
+            comp = self._composite_from_components(emb_sim, spatial_score, size_score)
+
+            emb_thr = (
+                self.cfg.reid_similarity_threshold
+                if not distant_mode
+                else float(self.cfg.reid_similarity_threshold_relaxed)
+            )
+            comp_thr = (
+                self.cfg.reid_composite_threshold if not distant_mode else float(self.cfg.reid_composite_threshold_distant)
+            )
+
             row = {
                 "track_id": int(det.track_id),
                 "conf": round(float(det.conf), 3),
-                "emb_sim": round(float(emb_s), 4),
+                "emb_sim": round(float(emb_sim), 4),
                 "composite": round(float(comp), 4),
-                "spatial": round(float(sp_s), 4),
-                "size": round(float(sz_s), 4),
+                "spatial": round(float(spatial_score), 4),
+                "size": round(float(size_score), 4),
                 "dist_to_pred": round(dist, 1) if dist is not None else None,
-                "passes_emb_gate": bool(emb_sim >= self.cfg.reid_similarity_threshold),
-                "passes_composite_gate": bool(comp >= self.cfg.reid_composite_threshold),
+                "eff_radius": round(eff_r, 1),
+                "distant": distant_mode,
+                "passes_emb_gate": bool(emb_sim >= emb_thr),
+                "passes_composite_gate": bool(comp >= comp_thr),
             }
             rows.append(row)
 
-            if emb_sim < self.cfg.reid_similarity_threshold:
+            if emb_sim < emb_thr:
+                continue
+            if comp < comp_thr:
                 continue
 
             if comp > best_comp:
                 best_comp = comp
-                best = (det, comp, emb_s, sp_s, sz_s)
+                best = (det, comp, emb_sim, spatial_score, size_score)
 
         if best is None:
             return None, rows
-        det, comp, emb_s, sp_s, sz_s = best
-        if comp < self.cfg.reid_composite_threshold:
-            return None, rows
-        return (det, comp, emb_s, sp_s, sz_s), rows
+        return best, rows
 
     def _update_reid_confirmation(
         self,
@@ -441,9 +464,21 @@ class IdentityManager:
         predicted = self.predicted_bbox()
 
         if self.state.missing_frames >= self.cfg.reid_min_lost_frames_for_recovery:
-            winner, rows = self._eval_reid_candidates(frame, detections, predicted)
-            self._last_reid_candidate_rows = rows
-            matched = self._update_reid_confirmation(winner)
+            allow_identity_recovery = (
+                self.cfg.identity_recovery_after_missing_frames <= 0
+                or self.state.missing_frames >= self.cfg.identity_recovery_after_missing_frames
+            )
+            if allow_identity_recovery:
+                winner, rows = self._eval_reid_candidates(
+                    frame, detections, predicted, self.state.missing_frames
+                )
+                self._last_reid_candidate_rows = rows
+                matched = self._update_reid_confirmation(winner)
+            else:
+                self._last_reid_candidate_rows = []
+                self.state.reid_pending_track_id = None
+                self.state.reid_pending_streak = 0
+                matched = None
             if matched is not None:
                 old_track = self.state.authorized_track_id
                 self.state.authorized_track_id = matched.track_id

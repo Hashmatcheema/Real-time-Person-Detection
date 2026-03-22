@@ -16,7 +16,7 @@ from identity_manager import IdentityConfig, IdentityManager
 from redaction import redact_region, redact_with_mask, restore_region
 from reid import ReIDConfig, ReIDEngine
 from selection import SelectionState
-from tracker import BoTSORTTracker, TrackerConfig
+from tracker import BoTSORTTracker, OCSORTTracker, OCSortTrackerConfig, TrackerConfig
 from ui import UIConfig, UIRenderer
 
 
@@ -45,16 +45,23 @@ def print_startup_banner(cfg: AppConfig, reid_engine: ReIDEngine, source: FrameS
         f"imgsz={cfg.image_size} conf={cfg.conf_threshold} iou={cfg.iou_threshold} max_det={cfg.max_detections}",
         flush=True,
     )
-    print(f"[BOOT] tracker={cfg.tracker_path} device={cfg.device} half={cfg.use_half}", flush=True)
+    print(
+        f"[BOOT] tracker_backend={cfg.tracker_backend} "
+        f"botsort_yaml={cfg.tracker_path} device={cfg.device} half={cfg.use_half}",
+        flush=True,
+    )
     print(
         f"[BOOT] ReID enabled={cfg.reid_enabled} runtime_available={reid_engine.available} "
-        f"model={cfg.reid_model_name} sim_thr={cfg.reid_similarity_threshold} composite_thr={cfg.reid_composite_threshold}",
+        f"model={cfg.reid_model_name} sim_thr={cfg.reid_similarity_threshold} composite_thr={cfg.reid_composite_threshold} "
+        f"radius={cfg.reid_search_radius}->{cfg.reid_search_radius_max} grow={cfg.reid_radius_grow_per_missing_frame}/frm "
+        f"distant_emb>={cfg.reid_distant_emb_gate} relaxed_sim={cfg.reid_similarity_threshold_relaxed}",
         flush=True,
     )
     print(
         f"[BOOT] identity timeouts lost={cfg.authorized_lost_frame_timeout} "
         f"occlusion={cfg.max_occlusion_frames} grace_visual={cfg.authorized_visual_grace_frame_timeout} "
-        f"reid_min_lost={cfg.reid_min_lost_frames_for_recovery} confirm_n={cfg.reid_confirmation_frames}",
+        f"reid_min_lost={cfg.reid_min_lost_frames_for_recovery} confirm_n={cfg.reid_confirmation_frames} "
+        f"identity_recovery_after_missing={cfg.identity_recovery_after_missing_frames}",
         flush=True,
     )
     print(
@@ -68,6 +75,12 @@ def print_startup_banner(cfg: AppConfig, reid_engine: ReIDEngine, source: FrameS
         f"reid_table={cfg.console_include_reid_table} (keys: q quit, r reset auth)",
         flush=True,
     )
+    if cfg.tracker_backend.lower() in ("ocsort", "oc-sort", "deep_ocsort"):
+        print(
+            f"[BOOT] DeepOCSort det_thr={cfg.ocsort_det_thresh} max_age={cfg.ocsort_max_age} "
+            f"iou={cfg.ocsort_iou_threshold} inertia={cfg.ocsort_inertia} w_emb={cfg.ocsort_appearance_weight}",
+            flush=True,
+        )
     print("=" * 72, flush=True)
 
 
@@ -158,12 +171,6 @@ def main() -> None:
         print(f"[ERROR] Detector failed to load: {exc}")
         sys.exit(1)
 
-    try:
-        tracker = BoTSORTTracker(detector, TrackerConfig(tracker_path=cfg.tracker_path))
-    except Exception as exc:
-        print(f"[ERROR] Tracker setup failed: {exc}")
-        sys.exit(1)
-
     reid_engine = ReIDEngine(
         ReIDConfig(
             enabled=cfg.reid_enabled,
@@ -174,6 +181,30 @@ def main() -> None:
     )
     reid_engine.load()
 
+    try:
+        if cfg.tracker_backend.lower() in ("botsort", "bot-sort", "ultralytics"):
+            tracker = BoTSORTTracker(detector, TrackerConfig(tracker_path=cfg.tracker_path))
+        elif cfg.tracker_backend.lower() in ("ocsort", "oc-sort", "deep_ocsort"):
+            tracker = OCSORTTracker(
+                detector,
+                reid_engine,
+                OCSortTrackerConfig(
+                    det_thresh=cfg.ocsort_det_thresh,
+                    max_age=cfg.ocsort_max_age,
+                    min_hits=cfg.ocsort_min_hits,
+                    iou_threshold=cfg.ocsort_iou_threshold,
+                    inertia=cfg.ocsort_inertia,
+                    appearance_weight=cfg.ocsort_appearance_weight,
+                    emb_alpha=cfg.ocsort_emb_alpha,
+                ),
+            )
+        else:
+            print(f"[ERROR] Unknown tracker_backend={cfg.tracker_backend!r}")
+            sys.exit(1)
+    except Exception as exc:
+        print(f"[ERROR] Tracker setup failed: {exc}")
+        sys.exit(1)
+
     identity = IdentityManager(
         IdentityConfig(
             authorized_lost_frame_timeout=cfg.authorized_lost_frame_timeout,
@@ -183,6 +214,11 @@ def main() -> None:
             metadata_log_capacity=cfg.metadata_log_capacity,
             use_kalman_motion_model=cfg.use_kalman_motion_model,
             reid_search_radius=cfg.reid_search_radius,
+            reid_search_radius_max=cfg.reid_search_radius_max,
+            reid_radius_grow_per_missing_frame=cfg.reid_radius_grow_per_missing_frame,
+            reid_similarity_threshold_relaxed=cfg.reid_similarity_threshold_relaxed,
+            reid_composite_threshold_distant=cfg.reid_composite_threshold_distant,
+            reid_distant_emb_gate=cfg.reid_distant_emb_gate,
             reid_min_lost_frames_for_recovery=cfg.reid_min_lost_frames_for_recovery,
             reid_weight_embedding=cfg.reid_weight_embedding,
             reid_weight_spatial=cfg.reid_weight_spatial,
@@ -192,6 +228,7 @@ def main() -> None:
             embedding_ema_alpha=cfg.embedding_ema_alpha,
             track_hijack_sim_threshold=cfg.track_hijack_sim_threshold,
             track_hijack_confirm_frames=cfg.track_hijack_confirm_frames,
+            identity_recovery_after_missing_frames=cfg.identity_recovery_after_missing_frames,
         ),
         reid_engine=reid_engine,
     )

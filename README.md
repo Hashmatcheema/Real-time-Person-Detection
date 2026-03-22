@@ -23,6 +23,17 @@ python app.py
 
 If needed, adjust values in `config.py` (camera index, thresholds, redaction mode, device, etc.).
 
+### Tracking backends
+
+- **`tracker_backend: "ocsort"` (default):** YOLO `predict` + **Deep OC-SORT** (`trackers/deep_ocsort.py`): observation-centric association (OC-SORT) plus **TorchReid OSNet** cosine similarity in the first assignment stage. Per-track appearance is EMA-updated. `trackers/ocsort.yaml` documents parameter intent; runtime values come from `AppConfig` (`ocsort_*`).
+- **`tracker_backend: "botsort"`:** Ultralytics BoT-SORT via `model.track()` and `trackers/botsort_person.yaml`.
+
+Identity-layer ReID recovery (after the authorized track disappears) is **delayed** by `identity_recovery_after_missing_frames` so short gaps do not steal IDs to passersby; composite weights favor embedding.
+
+## Benchmarks (MOT17 / DanceTrack)
+
+Full **HOTA / IDF1** numbers require running the official MOT evaluation pipeline on your exported tracks. Published OC-SORT / Deep-OC-SORT results improve robustness under motion inconsistency vs. vanilla SORT; your mileage depends on detector and `imgsz`. On **CPU**, FPS is dominated by YOLO + per-detection OSNet embeddings; lower `image_size`, set `ocsort_appearance_weight` to `0`, or use GPU.
+
 **Segmentation (optional):** `use_segmentation_masks: True` requires a YOLO **segmentation** weights file (e.g. `yolo11n-seg.pt`). Set `seg_model_path` to that file. A plain detection-only `.pt` (e.g. person detector) will not produce masks; bbox redaction still works.
 
 ## Controls

@@ -19,6 +19,9 @@ ENV/
 .env.*
 !.env.example
 
+# Local Cursor / agent prefs (optional — remove this line to version them)
+Rules.md
+
 # IDE / OS
 .idea/
 .vscode/
